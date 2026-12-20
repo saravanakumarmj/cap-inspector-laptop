@@ -4,6 +4,7 @@ import tempfile
 from collections import defaultdict
 from pathlib import Path
 from ultralytics import YOLO
+import os
 
 SRC_ROOT = Path("dataset")
 CLASSES = ["printed", "non_printed"]
@@ -54,13 +55,15 @@ def main():
         build_temp_split(tmp_dir)
 
         model = YOLO(MODEL_INIT)
+        device = os.getenv("YOLO_DEVICE", "cpu")
+
         results = model.train(
             data=str(tmp_dir),
             epochs=40,
             imgsz=128,
             batch=32,
             patience=10,
-            device=0,  # use "cpu" if no CUDA GPU
+            device=device,  # use "cpu" if no CUDA GPU
             project="runs/caps_cls",
             name="printed_vs_non",
         )
