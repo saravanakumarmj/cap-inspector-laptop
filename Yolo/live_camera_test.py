@@ -4,7 +4,9 @@ import cv2
 import numpy as np
 from ultralytics import YOLO
 
-MODEL_PATH = Path("runs/caps_cls/printed_vs_non/weights/best_ncnn_model")  # or best.pt
+MODEL_PATH = Path("runs/classify/runs/caps_cls/printed_vs_non/weights/best.pt")  # or best.pt
+
+# C:\Users\sarav\Documents\1. Hello Business\AI Product\cap-inspector\runs\classify\runs\caps_cls\printed_vs_non\weights\best.pt
 CAM_INDEX = 0
 IMGSZ = 128
 NON_PRINTED_THRESH = 0.65  # raise if glare causes false stops
