@@ -1,0 +1,641 @@
+import cv2
+import numpy as np
+import json
+import csv
+import os
+from datetime import datetime
+
+# ==================================================
+# 1. LOAD CONFIGURATION
+# ==================================================
+
+CONFIG_FILE = "cap_hsv_config.json"
+CSV_FILE = "gabor_inspection_results.csv"
+
+with open(CONFIG_FILE, "r") as f:
+    config = json.load(f)
+
+CAMERA_INDEX = config["camera_index"]
+
+HSV_LOW = np.array(config["hsv_low"], dtype=np.uint8)
+HSV_HIGH = np.array(config["hsv_high"], dtype=np.uint8)
+
+DETECT_ROI = config["detect_roi"]
+MIN_AREA = config["min_area"]
+
+FRAME_WIDTH = config.get("frame_width", 1920)
+FRAME_HEIGHT = config.get("frame_height", 1080)
+
+# Vertical counting line
+COUNT_LINE_X = config.get(
+    "count_line_x",
+    (DETECT_ROI[0] + DETECT_ROI[2]) // 2
+)
+
+# right = count when moving left to right
+# left  = count when moving right to left
+COUNT_DIRECTION = config.get("count_direction", "right")
+
+MAX_TRACK_DISTANCE = config.get("max_track_distance", 100)
+MAX_MISSED_FRAMES = config.get("max_missed_frames", 8)
+
+# Classification uses horizontal Gabor only
+HORIZONTAL_THRESHOLD = 0.75
+
+# Colors in BGR format
+DARK_RED = (0, 0, 139)
+DARK_PURPLE = (80, 0, 80)
+YELLOW = (0, 255, 255)
+
+
+# ==================================================
+# 2. INITIALIZE CSV
+# ==================================================
+
+CSV_COLUMNS = [
+    "Timestamp",
+    "Cap_ID",
+    "Frame_Number",
+    "Horizontal_Gabor_Energy",
+    "Vertical_Gabor_Energy",
+    "Diagonal_Gabor_Energy",
+    "Dark_Pixel_Density",
+    "Bounding_Box",
+    "Result"
+]
+
+if not os.path.exists(CSV_FILE):
+    with open(CSV_FILE, "w", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(CSV_COLUMNS)
+
+
+def save_csv(data):
+    with open(CSV_FILE, "a", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(data)
+
+
+# ==================================================
+# 3. GABOR FILTER
+# ==================================================
+
+def apply_gabor(gray, theta):
+
+    kernel = cv2.getGaborKernel(
+        (21, 21),
+        4.0,
+        theta,
+        10.0,
+        0.5,
+        0,
+        ktype=cv2.CV_32F
+    )
+
+    kernel -= kernel.mean()
+
+    response = cv2.filter2D(
+        gray.astype(np.float32) / 255.0,
+        cv2.CV_32F,
+        kernel
+    )
+
+    return response
+
+
+# ==================================================
+# 4. CALCULATE GABOR FEATURES
+# ==================================================
+
+def calculate_gabor(crop):
+
+    if crop.size == 0:
+        return None
+
+    crop = cv2.resize(crop, (256, 128))
+
+    gray = cv2.cvtColor(
+        crop,
+        cv2.COLOR_BGR2GRAY
+    )
+
+    gray = cv2.GaussianBlur(
+        gray,
+        (3, 3),
+        0
+    )
+
+    horizontal = apply_gabor(gray, np.pi / 2)
+    vertical = apply_gabor(gray, 0)
+
+    diagonal_1 = apply_gabor(gray, np.pi / 4)
+    diagonal_2 = apply_gabor(gray, 3 * np.pi / 4)
+
+    H = float(np.mean(np.abs(horizontal)))
+    V = float(np.mean(np.abs(vertical)))
+
+    D = float(
+        (
+            np.mean(np.abs(diagonal_1)) +
+            np.mean(np.abs(diagonal_2))
+        ) / 2
+    )
+
+    # Dark pixel density
+    hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+
+    dark_mask = (
+        (hsv[:, :, 2] < 90) &
+        (hsv[:, :, 1] < 180)
+    )
+
+    dark_density = float(np.mean(dark_mask) * 100)
+
+    return H, V, D, dark_density
+
+
+# ==================================================
+# 5. CLASSIFICATION - HORIZONTAL ONLY
+# ==================================================
+
+def classify_cap(H):
+
+    if H > HORIZONTAL_THRESHOLD:
+        return "PRINTED"
+
+    return "NOT PRINTED"
+
+
+# ==================================================
+# 6. CAP DETECTION - SINGLE BOUNDING BOX
+# ==================================================
+
+def detect_caps(frame):
+
+    x1, y1, x2, y2 = DETECT_ROI
+
+    h, w = frame.shape[:2]
+
+    x1 = max(0, min(x1, w))
+    x2 = max(0, min(x2, w))
+    y1 = max(0, min(y1, h))
+    y2 = max(0, min(y2, h))
+
+    roi = frame[y1:y2, x1:x2]
+
+    if roi.size == 0:
+        return []
+
+    hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
+
+    mask = cv2.inRange(
+        hsv,
+        HSV_LOW,
+        HSV_HIGH
+    )
+
+    kernel = np.ones((5, 5), np.uint8)
+
+    mask = cv2.morphologyEx(
+        mask,
+        cv2.MORPH_OPEN,
+        kernel
+    )
+
+    mask = cv2.morphologyEx(
+        mask,
+        cv2.MORPH_CLOSE,
+        kernel
+    )
+
+    contours, _ = cv2.findContours(
+        mask,
+        cv2.RETR_EXTERNAL,
+        cv2.CHAIN_APPROX_SIMPLE
+    )
+
+    valid_contours = [
+        c for c in contours
+        if cv2.contourArea(c) >= MIN_AREA
+    ]
+
+    if not valid_contours:
+        return []
+
+    # Combine contours into ONE bounding box
+    all_points = np.vstack(valid_contours)
+
+    bx, by, bw, bh = cv2.boundingRect(all_points)
+
+    bx += x1
+    by += y1
+
+    crop = frame[
+        by:by + bh,
+        bx:bx + bw
+    ]
+
+    if crop.size == 0:
+        return []
+
+    features = calculate_gabor(crop)
+
+    if features is None:
+        return []
+
+    H, V, D, dark_density = features
+
+    return [{
+        "bbox": (bx, by, bw, bh),
+        "center": (bx + bw // 2, by + bh // 2),
+        "features": (H, V, D, dark_density)
+    }]
+
+
+# ==================================================
+# 7. TRACKING AND COUNTING - VERTICAL LINE
+# ==================================================
+
+tracks = {}
+
+next_cap_id = 1
+
+total_caps = 0
+printed_caps = 0
+not_printed_caps = 0
+
+
+def crossed_count_line(previous_x, current_x):
+
+    if COUNT_DIRECTION == "right":
+        return previous_x < COUNT_LINE_X <= current_x
+
+    return previous_x > COUNT_LINE_X >= current_x
+
+
+def record_cap(track_id, detection, frame_number):
+
+    global total_caps
+    global printed_caps
+    global not_printed_caps
+
+    H, V, D, dark_density = detection["features"]
+
+    result = classify_cap(H)
+
+    total_caps += 1
+
+    if result == "PRINTED":
+        printed_caps += 1
+    else:
+        not_printed_caps += 1
+
+    bx, by, bw, bh = detection["bbox"]
+
+    timestamp = datetime.now().strftime(
+        "%Y-%m-%d %H:%M:%S.%f"
+    )
+
+    save_csv([
+        timestamp,
+        track_id,
+        frame_number,
+        round(H, 5),
+        round(V, 5),
+        round(D, 5),
+        round(dark_density, 3),
+        f"{bx},{by},{bw},{bh}",
+        result
+    ])
+
+    print("\n" + "=" * 45)
+    print("CAP ID:", track_id)
+    print("FRAME:", frame_number)
+    print(f"Horizontal Gabor: {H:.4f}")
+    print(f"Vertical Gabor:   {V:.4f}")
+    print(f"Diagonal Gabor:   {D:.4f}")
+    print(f"Dark Density:     {dark_density:.3f}%")
+    print("RESULT:", result)
+    print("=" * 45)
+
+
+def update_tracking(detections, frame_number):
+
+    global next_cap_id
+
+    matched_tracks = set()
+
+    for detection in detections:
+
+        cx, cy = detection["center"]
+
+        best_track_id = None
+        best_distance = MAX_TRACK_DISTANCE
+
+        for track_id, track in tracks.items():
+
+            if track_id in matched_tracks:
+                continue
+
+            old_x, old_y = track["center"]
+
+            distance = np.sqrt(
+                (cx - old_x) ** 2 +
+                (cy - old_y) ** 2
+            )
+
+            if distance < best_distance:
+                best_distance = distance
+                best_track_id = track_id
+
+        # New track
+        if best_track_id is None:
+
+            track_id = next_cap_id
+            next_cap_id += 1
+
+            already_crossed = (
+                cx >= COUNT_LINE_X
+                if COUNT_DIRECTION == "right"
+                else cx <= COUNT_LINE_X
+            )
+
+            tracks[track_id] = {
+                "center": (cx, cy),
+                "counted": already_crossed,
+                "missed": 0
+            }
+
+            matched_tracks.add(track_id)
+
+            if already_crossed:
+                record_cap(track_id, detection, frame_number)
+
+            continue
+
+        # Existing track
+        track_id = best_track_id
+        track = tracks[track_id]
+
+        previous_x = track["center"][0]
+
+        track["center"] = (cx, cy)
+        track["missed"] = 0
+
+        matched_tracks.add(track_id)
+
+        if not track["counted"]:
+
+            if crossed_count_line(previous_x, cx):
+
+                track["counted"] = True
+
+                record_cap(
+                    track_id,
+                    detection,
+                    frame_number
+                )
+
+    # Remove disappeared tracks
+    for track_id in list(tracks.keys()):
+
+        if track_id not in matched_tracks:
+
+            tracks[track_id]["missed"] += 1
+
+            if tracks[track_id]["missed"] > MAX_MISSED_FRAMES:
+                del tracks[track_id]
+
+
+# ==================================================
+# 8. CONNECT USB CAMERA
+# ==================================================
+
+camera = cv2.VideoCapture(CAMERA_INDEX)
+
+camera.set(
+    cv2.CAP_PROP_FRAME_WIDTH,
+    FRAME_WIDTH
+)
+
+camera.set(
+    cv2.CAP_PROP_FRAME_HEIGHT,
+    FRAME_HEIGHT
+)
+
+if not camera.isOpened():
+
+    print("ERROR: Cannot connect to USB camera.")
+    raise SystemExit
+
+print("\nUSB CAMERA CONNECTED")
+print("Starting cap inspection...")
+print("Counting direction:", COUNT_DIRECTION)
+print("Vertical count line X:", COUNT_LINE_X)
+print("Press Q to stop.\n")
+
+
+# ==================================================
+# 9. LIVE INSPECTION
+# ==================================================
+
+frame_number = 0
+
+latest_H = 0.0
+latest_V = 0.0
+latest_D = 0.0
+
+latest_result = "NO CAP DETECTED"
+
+try:
+
+    while True:
+
+        ret, frame = camera.read()
+
+        if not ret:
+            print("Unable to read camera frame.")
+            break
+
+        frame_number += 1
+
+        detections = detect_caps(frame)
+
+        update_tracking(
+            detections,
+            frame_number
+        )
+
+        display = frame.copy()
+
+        # ------------------------------------------
+        # INSPECTION ROI - DARK PURPLE
+        # ------------------------------------------
+
+        x1, y1, x2, y2 = DETECT_ROI
+
+        cv2.rectangle(
+            display,
+            (x1, y1),
+            (x2, y2),
+            DARK_PURPLE,
+            2
+        )
+
+        # ------------------------------------------
+        # VERTICAL COUNTING LINE - YELLOW
+        # ------------------------------------------
+
+        cv2.line(
+            display,
+            (COUNT_LINE_X, 0),
+            (COUNT_LINE_X, display.shape[0]),
+            YELLOW,
+            2
+        )
+
+        if detections:
+
+            detection = detections[0]
+
+            bx, by, bw, bh = detection["bbox"]
+
+            H, V, D, dark_density = detection["features"]
+
+            latest_H = H
+            latest_V = V
+            latest_D = D
+
+            latest_result = classify_cap(H)
+
+            # Single dark red bounding box
+            cv2.rectangle(
+                display,
+                (bx, by),
+                (bx + bw, by + bh),
+                DARK_RED,
+                3
+            )
+
+        else:
+
+            latest_H = 0.0
+            latest_V = 0.0
+            latest_D = 0.0
+
+            latest_result = "NO CAP DETECTED"
+
+        # ------------------------------------------
+        # GABOR VALUES
+        # ------------------------------------------
+
+        cv2.putText(
+            display,
+            f"Horizontal Gabor: {latest_H:.4f}",
+            (20, 35),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.65,
+            (255, 255, 255),
+            2
+        )
+
+        cv2.putText(
+            display,
+            f"Vertical Gabor: {latest_V:.4f}",
+            (20, 65),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.65,
+            (255, 255, 255),
+            2
+        )
+
+        cv2.putText(
+            display,
+            f"Diagonal Gabor: {latest_D:.4f}",
+            (20, 95),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.65,
+            (255, 255, 255),
+            2
+        )
+
+        result_color = (
+            (0, 255, 0)
+            if latest_result == "PRINTED"
+            else (0, 0, 255)
+        )
+
+        cv2.putText(
+            display,
+            f"RESULT: {latest_result}",
+            (20, 135),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.8,
+            result_color,
+            2
+        )
+
+        # ------------------------------------------
+        # COUNTERS
+        # ------------------------------------------
+
+        cv2.putText(
+            display,
+            f"TOTAL CAPS: {total_caps}",
+            (20, 185),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.75,
+            (255, 255, 255),
+            2
+        )
+
+        cv2.putText(
+            display,
+            f"PRINTED CAPS: {printed_caps}",
+            (20, 220),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.75,
+            (0, 255, 0),
+            2
+        )
+
+        cv2.putText(
+            display,
+            f"NON-PRINTED CAPS: {not_printed_caps}",
+            (20, 255),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.75,
+            (0, 0, 255),
+            2
+        )
+
+        cv2.imshow(
+            "Water Can Cap Inspection",
+            display
+        )
+
+        if cv2.waitKey(1) & 0xFF == ord("q"):
+            break
+
+
+# ==================================================
+# 10. CLEANUP
+# ==================================================
+
+finally:
+
+    camera.release()
+    cv2.destroyAllWindows()
+
+    print("\n" + "=" * 45)
+    print("INSPECTION SUMMARY")
+    print("=" * 45)
+
+    print("Total Caps:", total_caps)
+    print("Printed Caps:", printed_caps)
+    print("Non-Printed Caps:", not_printed_caps)
+
+    print("\nCSV saved at:")
+    print(os.path.abspath(CSV_FILE))
+
+    print("\nInspection stopped.")

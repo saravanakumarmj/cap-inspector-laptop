@@ -1,0 +1,30 @@
+{
+    "camera_index": 0,
+    "frame_width": 1920,
+    "frame_height": 1080,
+
+    "min_area": 500,
+
+    "count_direction": "left",
+
+    "max_track_distance": 650,
+    "max_missed_frames": 8,
+
+    "min_vote_width": 150,
+    "min_track_votes": 2,
+
+    "HORIZANTAL_THRESHOLD": 0.75,
+
+    "_comments": {
+        "camera_index": "OpenCV USB camera device index (0 for default camera)",
+        "frame_width": "Requested camera capture width in pixels",
+        "frame_height": "Requested camera capture height in pixels",
+        "min_area": "Minimum contour area in pixels to treat as a valid cap detection",
+        "count_direction": "Conveyor travel direction ('left' or 'right')",
+        "max_track_distance": "Max horizontal pixel distance to match a detection to an existing track",
+        "max_missed_frames": "Consecutive unmatched frames before a track is considered exited and counted",
+        "min_vote_width": "Minimum bounding-box width (px) to include a frame in Gabor majority voting (skips clipped edge slivers)",
+        "min_track_votes": "Minimum valid frame votes required before counting a cap on exit",
+        "HORIZANTAL_THRESHOLD": "Horizontal Gabor energy cutoff above which a frame is classified as PRINTED"
+    }
+}

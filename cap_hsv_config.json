@@ -1,25 +1,22 @@
+
 {
-  "camera_index": 0,
-  "roi": [
-    13,
-    53,
-    626,
-    235
-  ],
-  "picked_hsv": [
-    93,
-    207,
-    175
-  ],
-  "hsv_lower": [
-    81,
-    147,
-    115
-  ],
-  "hsv_upper": [
-    105,
-    255,
-    235
-  ],
-  "min_cap_area": 500
+    "camera_index": 0,
+    "frame_width": 1920,
+    "frame_height": 1080,
+
+    "hsv_low": [81, 160, 95],
+    "hsv_high": [105, 255, 215],
+
+    "detect_roi": [0, 111, 1633, 365],
+
+    "min_area": 500,
+
+    "count_line_x": 300,
+    "count_direction": "right",
+
+    "max_track_distance": 650,
+    "max_missed_frames": 8,
+
+    "HORIZANTAL_THRESHOLD" : 0.75
 }
+
